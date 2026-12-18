@@ -97,23 +97,23 @@ func (s *spanInjectBatchInput) ReadBatch(ctx context.Context) (MessageBatch, Ack
 		return nil, nil, err
 	}
 
-	spanPart, err := m.BloblangQuery(0, s.mapping)
-	if err != nil {
-		s.mgr.Logger().Error("Mapping failed for tracing span: %v", err)
-		return m, afn, nil
-	}
-
-	c, err := getPropMapCarrier(spanPart)
-	if err != nil {
-		s.mgr.Logger().Error("Mapping failed for tracing span: %v", err)
-		return m, afn, nil
-	}
-
 	prov := s.mgr.Tracer()
 	operationName := "input_" + s.inputName
 
 	textProp := otel.GetTextMapPropagator()
 	for i, p := range m {
+		spanPart, err := m.BloblangQuery(i, s.mapping)
+		if err != nil {
+			s.mgr.Logger().Error("Mapping failed for tracing span: %v", err)
+			continue
+		}
+
+		c, err := getPropMapCarrier(spanPart)
+		if err != nil {
+			s.mgr.Logger().Error("Mapping failed for tracing span: %v", err)
+			continue
+		}
+
 		ctx := textProp.Extract(p.Context(), c)
 		pCtx, _ := prov.Tracer("redpanda-connect").Start(ctx, operationName)
 		m[i] = p.WithContext(pCtx)

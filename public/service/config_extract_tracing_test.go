@@ -9,6 +9,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 type fnBatchReader struct {
@@ -102,6 +105,47 @@ func TestSpanBatchReader(t *testing.T) {
 			assert.True(t, closeCalled)
 			assert.True(t, waitCalled)
 		})
+	}
+}
+
+func TestSpanBatchReaderExtractsEachMessage(t *testing.T) {
+	prev := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() { otel.SetTextMapPropagator(prev) })
+
+	traceparents := []string{
+		"00-11111111111111111111111111111111-1111111111111111-01",
+		"00-22222222222222222222222222222222-2222222222222222-01",
+		"00-33333333333333333333333333333333-3333333333333333-01",
+	}
+
+	spec := NewConfigSpec().Field(NewExtractTracingSpanMappingField())
+	pConf, err := spec.ParseYAML(`extract_tracing_map: 'root = @'`, nil)
+	require.NoError(t, err)
+
+	r, err := pConf.WrapBatchInputExtractTracingSpanMapping("foo", &fnBatchReader{
+		connectWithContext: func(context.Context) error { return nil },
+		readBatchWithContext: func(context.Context) (MessageBatch, AckFunc, error) {
+			var batch MessageBatch
+			for _, tp := range traceparents {
+				msg := NewMessage([]byte(`{}`))
+				msg.MetaSetMut("traceparent", tp)
+				batch = append(batch, msg)
+			}
+			return batch, func(context.Context, error) error { return nil }, nil
+		},
+		close: func(context.Context) error { return nil },
+	})
+	require.NoError(t, err)
+
+	res, _, err := r.ReadBatch(t.Context())
+	require.NoError(t, err)
+	require.Len(t, res, len(traceparents))
+
+	for index, msg := range res {
+		want, err := trace.TraceIDFromHex(traceparents[index][3:35])
+		require.NoError(t, err)
+		assert.Equal(t, want, trace.SpanContextFromContext(msg.Context()).TraceID(), "message %d", index)
 	}
 }
 
